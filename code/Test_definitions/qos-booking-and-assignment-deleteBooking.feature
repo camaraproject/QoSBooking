@@ -8,7 +8,7 @@ Feature: CAMARA QoS Booking and Assignment API, vwip - Operation deleteBooking
   # * Scenarios marked as CONDITIONAL in their comments apply only if the implementation supports the option they test; the implementation informs the tester of the supported options.
   # * Supported booking confirmation mode(s) for createBooking: synchronous (SCHEDULED or ACTIVATED in the 201 response) and/or asynchronous (REQUESTED followed by a booking-status-changed event).
   # * Whether deleteBooking is processed synchronously (204), asynchronously (202) or both.
-  # * Whether deleteBooking is rejected with 409 INCOMPATIBLE_STATE while devices remain assigned, or releases them automatically.
+  # * Whether deleteBooking is rejected with 409 QOS_BOOKING_AND_ASSIGNMENT.DEVICES_STILL_ASSIGNED while devices remain assigned, or releases them automatically.
   #
   # Testing assets:
   # * A valid QoS profile name, and the maximum duration allowed for it.
@@ -180,10 +180,10 @@ Feature: CAMARA QoS Booking and Assignment API, vwip - Operation deleteBooking
     And the response property "$.code" is "NOT_FOUND"
     And the response property "$.message" contains a user friendly text
 
-  # Generic 409 errors
+  # API-specific 409 errors
 
   # CONDITIONAL: only applicable if the API provider rejects the deletion of bookings with assigned devices (provider-dependent, see the deleteBooking description)
-  @qos_booking_and_assignment_deleteBooking_409.1_incompatible_state
+  @qos_booking_and_assignment_deleteBooking_409.1_devices_still_assigned
   Scenario: Conflict due to devices still assigned to the QoS booking
     Given an existing QoS booking created by operation "createBooking" with at least one device assigned by operation "assignDevices"
     And the path parameter "bookingId" is set to the value of the identifier for that QoS booking
@@ -191,9 +191,25 @@ Feature: CAMARA QoS Booking and Assignment API, vwip - Operation deleteBooking
     Then the response status code is 409
     And the response header "x-correlator" has same value as the request header "x-correlator"
     And the response header "Content-Type" is "application/json"
+    And the response body complies with the OAS schema at "#/components/schemas/ErrorInfo"
     And the response property "$.status" is 409
-    And the response property "$.code" is "INCOMPATIBLE_STATE"
+    And the response property "$.code" is "QOS_BOOKING_AND_ASSIGNMENT.DEVICES_STILL_ASSIGNED"
     And the response property "$.message" contains a user friendly text
+
+  # CONDITIONAL: only applicable if the API provider rejects the deletion of bookings with assigned devices. Verifies that releasing the devices resolves the conflict
+  @qos_booking_and_assignment_deleteBooking_409.2_retry_after_releasing_devices
+  Scenario: Deletion succeeds after the assigned devices have been released
+    Given an existing QoS booking created by operation "createBooking" with at least one device assigned by operation "assignDevices"
+    And the request "deleteBooking" has been rejected with status code 409 and code "QOS_BOOKING_AND_ASSIGNMENT.DEVICES_STILL_ASSIGNED"
+    And all devices assigned to the QoS booking have been released with operation "releaseDevices"
+    And the path parameter "bookingId" is set to the value of the identifier for that QoS booking
+    When the request "deleteBooking" is sent
+    Then the response status code is 204 or 202
+    And the response header "x-correlator" has same value as the request header "x-correlator"
+
+  # Note: 409 INCOMPATIBLE_STATE remains the code for any other conflict between the deletion and the booking state.
+  # No deterministic test scenario is defined for it, as the API does not specify a reproducible state in which deleteBooking is rejected for another reason.
+  # In particular, INCOMPATIBLE_STATE must NOT be returned when the only cause is devices still assigned (covered by 409.1).
 
   # Generic 429 errors
 
