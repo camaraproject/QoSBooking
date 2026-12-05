@@ -200,8 +200,8 @@ info:
     | Code | When raised | Operations |
     |---|---|---|
     | `ALREADY_EXISTS` | A booking with identical parameters already exists for this consumer. | `createBooking` only |
-    | `INCOMPATIBLE_STATE` | The operation is not valid for the booking's current `bookingStatus`. Examples: assigning devices to a `TERMINATED` booking that has not yet been deleted; `deleteBooking` when devices remain assigned (provider-dependent — see `deleteBooking` description). | `deleteBooking`, `assignDevices`, `releaseDevices` |
-    | `ABORTED` | A concurrent operation of the same type is already in progress for the same booking. Retry after the in-progress operation resolves. | `assignDevices`, `releaseDevices` |
+    | `INCOMPATIBLE_STATE` | The operation is not valid for the booking's current `bookingStatus`. Example: assigning devices to a `TERMINATED` booking that has not yet been deleted. Not used when `deleteBooking` is rejected only because devices are still assigned; that case uses `QOS_BOOKING_AND_ASSIGNMENT.DEVICES_STILL_ASSIGNED`. | `deleteBooking`, `assignDevices`, `releaseDevices` |
+    | `QOS_BOOKING_AND_ASSIGNMENT.DEVICES_STILL_ASSIGNED` | `deleteBooking` is rejected because devices are still assigned to the booking and the API provider requires all devices to be released before the booking can be deleted. Releasing the devices (`releaseDevices`) and retrying the deletion resolves the conflict. Not raised by providers that release assigned devices automatically on deletion (provider-dependent — see `deleteBooking` description). | `deleteBooking` only |    | `ABORTED` | A concurrent operation of the same type is already in progress for the same booking. Retry after the in-progress operation resolves. | `assignDevices`, `releaseDevices` |
 
     ## API-specific 422 codes
 
@@ -421,8 +421,9 @@ paths:
           - The Quality of Service (QoS) booking must have been created by the same API client identified in the access token.
           - Operators SHOULD properly document their `Booking Cancellation` behavior with clear policies and the respective terms and conditions.
           - **Behavior when devices are still assigned is implementation-defined and MUST be documented by the API provider:**
-            - Some providers will reject the DELETE and return `409 INCOMPATIBLE_STATE`, requiring the consumer to release all devices first via `POST /qos-bookings/{bookingId}/devices/release`.
+            - Some providers will reject the DELETE and return `409 QOS_BOOKING_AND_ASSIGNMENT.DEVICES_STILL_ASSIGNED`, requiring the consumer to release all devices first via `POST /qos-bookings/{bookingId}/devices/release` and then retry the DELETE. This code signals that releasing the devices and retrying will resolve the conflict.
             - Other providers will automatically release all assigned devices as part of the DELETE and return `204 No Content`.
+            - `409 INCOMPATIBLE_STATE` remains the error for any other conflict between the DELETE and the booking's current state.
             - API consumers SHOULD release all assigned devices before invoking DELETE for portable, provider-agnostic behavior.
           - **Cancellation CloudEvent delivery:** When the deletion is processed asynchronously (202), a `booking-status-changed` CloudEvent with `bookingStatus` = `TERMINATED` and `statusInfo` = `BOOKING_CANCELLED` is delivered to the `sink` registered at booking creation once the deletion is completed. No event is sent for a synchronous deletion (204), where the response itself confirms the outcome, nor if the booking was already `TERMINATED`. Consumers that require cancellation notifications MUST provide a `sink` when creating the booking.
         Response Scenarios:
@@ -1238,7 +1239,7 @@ components:
               $ref: "../common/CAMARA_common.yaml#/components/examples/GENERIC_404_IDENTIFIER_NOT_FOUND"
 
     DeleteBooking409:
-      description: Conflict. The booking is in a state incompatible with its deletion.
+      description: Conflict. The booking cannot be deleted in its current state, either because devices are still assigned to it or because its state is otherwise incompatible with deletion.
       headers:
         x-correlator:
           $ref: "#/components/headers/x-correlator"
@@ -1255,11 +1256,14 @@ components:
                   code:
                     enum:
                       - INCOMPATIBLE_STATE
+                      - QOS_BOOKING_AND_ASSIGNMENT.DEVICES_STILL_ASSIGNED
           examples:
             # Local example until Commonalities#734 is resolved and adopted; then revert to
             # "../common/CAMARA_common.yaml#/components/examples/GENERIC_409_INCOMPATIBLE_STATE"
             BookingIncompatibleState:
               $ref: "#/components/examples/BookingIncompatibleState"
+            DevicesStillAssigned:
+              $ref: '#/components/examples/DevicesStillAssigned'
 
     DeviceAssignment409:
       description: Conflict when assigning devices to, or releasing devices from, a QoS booking.
@@ -1727,3 +1731,10 @@ components:
         status: 409
         code: INCOMPATIBLE_STATE
         message: The booking is in a state that does not allow the requested operation.
+    DevicesStillAssigned:
+      summary: Devices still assigned to the booking
+      description: The API provider requires all devices to be released before the booking can be deleted. Release the assigned devices and retry the deletion.
+      value:
+        status: 409
+        code: QOS_BOOKING_AND_ASSIGNMENT.DEVICES_STILL_ASSIGNED
+        message: The booking cannot be deleted while devices are still assigned. Release all devices and retry.
